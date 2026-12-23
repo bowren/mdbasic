@@ -6245,16 +6245,17 @@ nextchar
  tay
  bpl cd0to127
  cmp #128+32
- beq c32        ;code 160 is ascii 32
- bcc nonprt0    ;codes 128-159 are control codes
- cmp #255       ;code 255 is ascii 94
+ beq c32        ;ascii 160 is code 32
+ bcc nonprt0    ;ascii 128-159 are control codes
+ cmp #255       ;ascii 255 is code 94
  beq c255
- cmp #160       ;code 160 is ascii 32
+ cmp #160       ;ascii 160 is code 32
  beq c32
- cmp #224       ;code 224 is ascii 32
+ cmp #224       ;ascii 224 is code 32
  beq c32
- bcc a64        ;code is ascii-64
- sbc #64        ;code is ascii-128
+ cmp #192       ;ascii 192-254 are codes 64-126
+ bcc a64        ;ascii 161-191 are codes 97-127
+ sbc #64
 a64 sec
  sbc #64
 .byte $2c       ;lda #94 becomes bit $5ea9
