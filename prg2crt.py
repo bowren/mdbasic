@@ -114,11 +114,11 @@ content = bytearray.fromhex(
  'A5 5B'    + #lda $5B
  'C9 A0'    + #cmp #$A0
  'D0 0B'    + #bne go1
- 'A9 80'    + #lda #$80
+ 'A9 80'    + #lda #$80  ;start over
  '85 5B'    + #sta $5B
- 'E6 57'    + #inc $57
+ 'E6 57'    + #inc $57   ;next bank
  'A5 57'    + #lda $57
- '8D 00 DE' + #sta $DE00
+ '8D 00 DE' + #sta $DE00 ;select bank
  'E6 2D'    + #go1 inc $2D
  'D0 02'    + #bne go2
  'E6 2E'    + #inc $2E
@@ -147,6 +147,7 @@ content += prg
 
 romImageSize = 0x2000  #typically $2000 (8K) or $4000 (16K)
 packetSize = romImageSize + 0x10
+startAddress = prg[0:2]
 
 # align to romImageSize bytes
 while (len(content) & (romImageSize-1)) != 0:
@@ -171,8 +172,9 @@ for bank in range(0, banks):
 	crtData.append(0)     # hibyte always zero
 	crtData.append(bank)  # lobyte
 	
-	# starting load address $8000 (big-endian format)
-	writeHex('80 00')
+	# starting load address (big-endian format)
+	crtData.append(startAddress[1])
+	crtData.append(startAddress[0])
 	
 	# ROM image size (big-endian format)
 	crtData.append(int(romImageSize / 0x100)) #hibyte
