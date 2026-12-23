@@ -1767,7 +1767,6 @@ newrun
  jsr FPARAMS    ;process file parameters
  jsr RUNC       ;reset TXTPTR to start of program text
  jsr $e16f      ;perform load
-xxxx
  jsr old        ;set BASIC prg ptrs
  jsr CLEAR+5    ;clear variables and stack, lda #0
  jsr SETMSG     ;disable Kernal and BASIC messages
@@ -1783,7 +1782,6 @@ trace
  ldy #>execut
  cmp #TOKEN_OFF
  beq settrace
-;tracing on
  ldx #<exccmd
  ldy #>exccmd
  cmp #TOKEN_ON
@@ -4890,8 +4888,6 @@ resvec
  jsr newvec  ;set new vectors to MDBASIC routines
  jsr initclk ;init TOD clocks
  inc R6510   ;restore 8K BASIC ROM
-;comment/uncomment code to select your option, then compile
-;option#1: (default) - go to immediate mode
  lda #<mesge
  ldy #>mesge
  jsr STROUT  ;display MDBASIC banner
@@ -4900,9 +4896,6 @@ resvec
  jsr REASON  ;check free mem
  jsr $e430   ;prints the BYTES FREE message
  jmp $e39d   ;clear stack then enter main basic loop
-;option#2: restore current BASIC prg in RAM (OLD) then run it
-;jsr RUNC
-;jmp xxxx
 ;
 ;***************************************************************
 ; NMI-driven routine set by cartridge header for the Restore key.
@@ -4982,17 +4975,6 @@ fkey
  jsr mdbirqon
  ldx #$ff
  jmp $eae9      ;continue regular key decode func
-;
-
-;*************************
-;MDBASIC NM-IRQ Handler
-;*************************
-;nmirq
-; pha
-; lda #%00000010
-; ora R6510
-; sta R6510
-; jmp $fe48
 ;
 ;*************************
 ;MDBASIC IRQ Handler
@@ -5808,18 +5790,10 @@ newvctr
  sta IMAIN,x
  dex
  bpl newvctr
-;
-; ldx #3
-;newvctr2
-; lda newvecs2,x
-; sta CBINV,x
-; dex
-; bpl newvctr2
  lda #<brkirq
  sta CBINV
  lda #>brkirq
  sta CBINV+1
-
  lda #<keychk
  sta KEYLOG
  lda #>keychk
@@ -5845,7 +5819,6 @@ newvctr
  jmp MEMTOP
 ;
 newvecs .word immed,toknew,list,execut,newfun
-;newvecs2 .word brkirq,nmirq
 
 ;**************************
 linedraw
