@@ -19,13 +19,13 @@ VARTAB = $2d ;Pointer to the Start of the BASIC Variable Storage Area
 TXTTAB = $2b ;Pointer to the Start of BASIC Program Text
 ARYTAB = $2f ;Pointer to the Start of the BASIC Array Storage Area
 STREND = $31 ;Pointer to Start of Free BASIC RAM
-FREETOP= $33 ;Pointer to the Bottom of the String Text Storage Area
 FRESPC = $35 ;Temporary Pointer for Strings
 CURLIN = $39 ;Current BASIC Line Number (lobyte)
 OLDLIN = $3b ;Previous BASIC Line Number (lobyte)
 OLDTXT = $3d ;Pointer to the Address of the Current BASIC Statement
 DATPTR = $41 ;Pointer to the Address of the Current DATA Item
 VARPNT = $47 ;Pointer to the Current BASIC Variable Value
+FOUR6  = $53 ;Constant for Garbage Collection
 FACSGN = $66 ;Sign of FAC1, 0=positive, otherwise negative
 FACEXP = $61 ;Exponent of FAC1 (Base 2)
 TXTPTR = $7a ;Pointer to the Address of the Current BASIC text char
@@ -320,6 +320,7 @@ RESTOR = $ff8a ;restore default I/O vectors
 IOINIT = $ff84 ;initialize CIA I/O devices ($fda3)
 SETMSG = $ff90 ;set kernal msg ctrl flag
 TKSA   = $ff96 ;send secondary address after TALK
+MEMTOP = $ff99 ;read/set top of memory pointer
 ACPTR  = $ffa5 ;input byte from serial bus
 TALK   = $ffb4 ;command serial bus device to TALK
 READST = $ffb7 ;read I/O status word
@@ -395,7 +396,7 @@ TOKEN_PI      = $ff  ;PI symbol token
 .text "CBM80"
 ;
 mesge
-.text "mdbasic 26.07.04"
+.text "mdbasic 26.12.25"
 .byte 13,0
 ;
 ;Text for New Commands
@@ -906,34 +907,32 @@ funtok
  jmp getchr       ;get next TXTPTR then execute function
 ;
 ;evaluate inline binary, octal or hex value
-;exponent increment: binary=1, octal=3, hex=4; shifted right = 0,1,2
-base2
- lda #1
-.byte $2c
+;exponent increment: binary=1, octal=3, hex=4
 base8
  lda #3
+.byte $2c
+base2
+ lda #1
 .byte $2c
 base16
  lda #4
 ;
  sta BASZPT    ;exponent of 2^x
  jsr clrfac    ;clear numeric work area
+;sum up the exponent of each digit to the FAC1 exponent
 nxtdig
  lda BASZPT    ;convert base2 exponents 1,3,4
  lsr           ;into index 0,1,2 for table facexpo
  tax           ;to check max+1 digit value 2,8,16
-;
  jsr CHRGET    ;get next literal digit char
  beq end1
  bcc digit     ;carry clear when numeral 0-9
-;non digit, check literal type is hex
- cpx #2        ;hex?
- bne end1      ;if not then stop now
- sbc #7        ;'0'=0,'1'=1,...'A'=10,...'F'=15
+ cmp #"a"
+ bcc end1
+ sbc #7        ;offset for hex chars A to F
 digit
  sec
- sbc #"0"
- bmi end1
+ sbc #"0"      ;'0'=0,'1'=1,'2'=2,...'9'=9,'A'=10,..'F'=15
  cmp facexpo,x ;did digit value exceed highest value?
  bcs end1      ;if so stop now otherwise keep going
  tax
@@ -1240,6 +1239,7 @@ nextf
 ;restore x and y registers
  ldx $61
  ldy $62
+devdone
  rts
 ;
 ;get and validate the disk device number 8-11, default 8
@@ -1251,9 +1251,7 @@ getdskdev
  cpx #8         ;valid serial device numbers 8 to 12
  bcc illdev
  cpx #12
- bcs illdev
-devdone
- rts
+ bcc devdone
 illdev
  ldx #9         ;illegal device number error
  jmp (IERROR)
@@ -1578,7 +1576,6 @@ dec14
 topause
  cmp $a2
  beq topause
-chktimer
  lda LINNUM    ;zero flag indicates timeout reached
  ora LINNUM+1
 endtimer rts
@@ -1671,15 +1668,11 @@ setaflg
  sta autoflag
  rts
 getinc
- jsr LINGET   ;get increment param as binary int in LINNUM
- ldx LINNUM
- ldy LINNUM+1
+ jsr getlin
+ beq setaflg  ;0 increment same as AUTO OFF
  cpy #4       ;max auto-line number value is 1023
  bcs badauto
- tya
- ora LINNUM
- beq setaflg  ;0 increment same as AUTO OFF
- stx autonum
+ sta autonum
  sty autonum+1
 applyauto
  lda #1
@@ -1757,8 +1750,7 @@ initmdb
  jsr clsall     ;close all open files and restore default devices
 initmdb1
  jsr detrap     ;turn off error trapping
- jsr keyoff     ;turn off key trapping
- jmp troff      ;turn off tracing
+ jmp keyoff     ;turn off key trapping
 ;
 ;*******************
 ; RUN [linenum]
@@ -1780,6 +1772,27 @@ xxxx
  jsr CLEAR+5    ;clear variables and stack, lda #0
  jsr SETMSG     ;disable Kernal and BASIC messages
  jmp NEWSTT     ;enter loop for BASIC program processing
+;
+;*******************
+; TRACE ON | OFF     ;enable or disable tracing
+; TRACE [linenum]    ;run with tracing enabled, optionally starting at linenum
+; TRACE [@] filename$ [,device [,secondary]]  ;load and run prg with tracing
+trace
+ php
+ ldx #<execut
+ ldy #>execut
+ cmp #TOKEN_OFF
+ beq settrace
+;tracing on
+ ldx #<exccmd
+ ldy #>exccmd
+ cmp #TOKEN_ON
+settrace
+ stx IGONE
+ sty IGONE+1
+ bne newrun+1   ;if not ON or OFF token the just RUN it
+ plp            ;otherwise discard saved processor flags
+ jmp CHRGET     ;skip over token
 ;
 ;*******************
 ; MERGE filename$   appends file to end of current BASIC program
@@ -1804,7 +1817,7 @@ merge
 ;adjust mem ptr for new prg size
  stx VARTAB     ;set new variable storage start ptr
  sty VARTAB+1
- jsr CLEAR-5    ;reset TXTPTR to beginning of prg then perform CLR
+ jsr CLEAR+2    ;perform CLR
  jsr LINKPRG    ;relink lines of tokenized prg text
  jmp READY      ;main basic loop
 ioerr
@@ -2027,8 +2040,11 @@ savex stx VARTAB+1
  rts
 ;
 ;*******************
-; DELETE line  (delete one line)
-; DELETE start-end  (delete all lines from start to end)
+; DELETE              ;same as NEW, all lines deleted
+; DELETE line1        ;delete one line
+; DELETE line1-       ;delete from line1 to the end of prg
+; DELETE -line2       ;delete from beginning of prg to line2
+; DELETE line1-line2  ;delete all lines between start and end (inclusive)
 delete
  beq oldnew
  jsr opget2
@@ -2077,37 +2093,14 @@ copy lda (TXTPTR),y
 deldone
  jsr old2
 endprg
- jsr CLEAR-5  ;reset TXTPTR to beginning of prg then perform CLR
- jmp $e39d    ;clear stack then enter main basic loop
+ jsr CLEAR+2    ;perform CLR
+ jmp $e39d      ;clear stack then enter main basic loop
 
-;*******************
-; TRACE [line#]
-;runs the program with trace mode enabled
-trace
- php            ;save flags from CHRGET
- ldx #<exccmd
- ldy #>exccmd
- jsr settrace
- plp            ;restore flags from CHRGET
- jmp RUN
 ;**trace subroutine during prg execution
 trace1
  ldy CURLIN+1   ;when current line num hibyte is $FF (invalid)
  iny            ;then immediate mode
- bne trace2
-;turn off trace mode
-troff
- ldx #<execut
- ldy #>execut
-settrace
- stx IGONE
- sty IGONE+1
- rts
-trace2
- lda CURLIN
- sta LINNUM
- lda CURLIN+1
- sta LINNUM+1
+ beq etrace     ;otherwise trace the current line
 ;clear top 2 lines
  ldx #1
 clrtop2
@@ -2122,6 +2115,7 @@ clrtop2
  txa            ;physical cursor line
  pha
 ;find and display line number in LINNUM
+ jsr getcurln
  jsr FINDLN     ;find BASIC line number in LINNUM
  bcc endprg     ;if carry set then line found
  jsr $e566      ;home the cursor
@@ -2143,7 +2137,7 @@ shftky
  bit SHFLAG     ;is the shift key pressed?
  beq shftky     ;wait for it to be pressed
 etrace rts
-;
+
 ;******************
 ; RESTORE       - set first data line as next DATA READ
 ; RESTORE line# - set line# as next DATA READ
@@ -2242,42 +2236,32 @@ baderr2 jmp FCERR   ;ILLEGAL QUANTITY
 ; RENUM start      :start line specified, default inc 10
 ; RENUM start, inc :use both start and inc specified
 renum
- bne renumst  ;param1 specified
- lda #10      ;no params, set default
- sta FRESPC   ;start at line 10, inc by 10
- sta FREETOP
- lda #0
- sta FRESPC+1
- beq hiinc    ;always branches
-renumst
- jsr LINGET   ;get start line number
- lda LINNUM
- sta FRESPC
- lda LINNUM+1
- sta FRESPC+1
+ php
+ ldx #10      ;no params, set default
+ stx $fb      ;start at line 10
+ stx $fd      ;inc by 10
+ ldx #0
+ stx $fc
+ stx $fe
+ plp
+ beq gorenum
+ jsr getlin   ;get start line number
+ sta $fb
+ sty $fc
  jsr comchk
- beq renuminc ;increment specified
- lda FRESPC
- sta FREETOP
- lda FRESPC+1
- jmp hiinc
-renuminc
+ bne gorenum
  jsr CHRGET
- jsr LINGET   ;get line increment
- lda LINNUM
- sta FREETOP
- ora LINNUM+1
+ jsr getlin   ;get line increment
  beq baderr2  ;increment of 0 not allowed
-okinc lda LINNUM+1
-hiinc
- sta FREETOP+1
- jsr RUNC
+ sta $fd
+ sty $fe
+gorenum
  dec R6510
- jsr renumer
+ jsr renumm
  inc R6510
 ;end of renum; list any go tokens with 65535 as line number (errors)
  jsr old2
- jsr find ;find all 65535
+ jsr find     ;find all 65535
  jmp endprg
 ;
 ;these 2 routines are only called when BASIC ROM is switched out
@@ -2289,10 +2273,11 @@ fltstr
  rts          ;return to caller under BASIC ROM
 ;
 tofac
- lda FRESPC
+ lda $fb
  sta $63
- lda FRESPC+1
+ lda $fc
  sta $62
+runcc
  inc R6510    ;switch BASIC ROM in
  jsr RUNC     ;reset TXTPTR to beginning of program
  dec R6510    ;switch BASIC ROM out
@@ -2456,8 +2441,7 @@ onerres
  jsr CHRGET
  cmp #TOKEN_NEXT
  bne baderr
- lda #$ff      ;apply ON ERR RESUME NEXT
- sta errhdl    ;so that all errors will be ignored
+ sta errhdl    ;apply ON ERR RESUME NEXT
  jmp CHRGET
 errgoto
  jsr getline
@@ -2467,8 +2451,8 @@ errgoto
  sta errtrap
  lda LINNUM+1
  sta errtrap+1
-entrap
- lda #1        ;custom error handler
+;enable custom error handler
+ lda #1        ;custom error handler flag
 .byte $2c      ;defeat lda #0
 ;use standard error handler
 detrap
@@ -2538,10 +2522,14 @@ okerr
  jsr seterrln  ;set current error line number
 ;determine error handler
  ldx errhdl    ;type of error handler
- beq err0      ;$00 = standard error handler (default, ERR OFF
- bmi resnxt    ;$ff = ignore all errors (ON ERR RESUME NEXT)
+ beq err0      ;$00 = standard error handler (default, ERR OFF)
+ bmi resnxt    ;$82 = ignore all errors (ON ERR RESUME NEXT)
 ;$01 = use custom error handler (ON ERR GOTO)
 trap
+ dex           ;$02 indicates an error occured in the error handler
+ bne err0      ;if so then use the standard error handler instead
+ inc errhdl    ;set flag to indicate running inside error handler
+;push current program location data onto stack
  lda #3        ;3 plus the 2 for this jsr is 5 bytes
  jsr GETSTK    ;ensure space on stack, out of mem err if not
  lda OLDTXT+1  ;save the BASIC text ptr
@@ -2602,9 +2590,9 @@ erridx asl    ;calc 2-byte index to message
  sbc #62
  bcc cbmerr   ;CBM errors 1-30 (index 2-60)
  tax
- lda erradd,x ;MDBASIC errors 31-36
+ lda erradd,x ;MDBASIC errors 31-37
  ldy erradd+1,x
- bne hibyer   ;always branches since hi-byte would not be 0
+ bcs hibyer
 cbmerr
  lda $a326,x  ;$A328-$A364 Error Message Vector Table
  ldy $a327,x
@@ -2617,10 +2605,7 @@ hibyer
  iny          ;a value of $ff indicates immediate mode
  beq quitrun  ;otherwise program mode
  jsr INPRT    ;display text IN {line#}
- lda CURLIN   ;put the current BASIC line number
- sta LINNUM   ;where FINDLN expect to see it
- lda CURLIN+1
- sta LINNUM+1
+ jsr getcurln
  jsr FINDLN   ;set position to line num causing error
  jsr printcr
  jsr lstrap
@@ -2642,11 +2627,10 @@ resum
  sta TXTPTR
  pla
  sta TXTPTR+1
- jmp nxtstmt0 ;should always branch if valid hibyte
+ jmp nxtstmt
 ;
 noresum
- jsr detrap
- ldx #35      ;RESUME WITHOUT ERRROR
+ ldx #35      ;RESUME WITHOUT ERROR
  jmp (IERROR)
 ;
 ;*******************
@@ -2661,6 +2645,7 @@ resume
  cmp #TOKEN_ERR
  bne noresum
  jsr clearerr ;clear last error info
+ dec errhdl   ;reset flag that indicates err trap subroutine error
  jsr CHRGOT
  beq resum    ;no token or digit? resume with statement that caused the error
  cmp #TOKEN_NEXT
@@ -2683,7 +2668,7 @@ resume
 skpstmt
  jsr CHRGET   ;get current char at TXTPTR
  jsr DATA     ;scan for start of next BASIC stmt
- jmp nxtstmt0 ;setup next stmt for execution
+ jmp nxtstmt  ;setup next stmt for execution
 ;perform RESUME line#
 resume0
  pla          ;discard ERR token
@@ -2692,8 +2677,6 @@ resume0
  pla          ;discard TXTPTR of error
  pla
  jsr dogoto2  ;perform GOTO, error if bad line num
-nxtstmt0
- jsr entrap   ;re-enable error trapping
 nxtstmt       ;prepare next stmt for execution
  ldy #0
  lda (TXTPTR),y
@@ -4540,7 +4523,8 @@ getfnp1
  jmp MOV2F+16    ;copy a 5-byte floating point number from FAC1 to memory
 
 ;*******************
-; S$ = TRIM$(string)  remove leading & trailing spaces from string
+; S$ = TRIM$(A$)
+; returns a new string from A$ with leading & trailing spaces removed
 trimstr
  jsr CHRGET
  jsr PARCHK     ;get term inside parentheses
@@ -4578,7 +4562,8 @@ rtnstr
 strcpy
  jmp $b4bf      ;allocate and copy string
 ;
-; I = TRIM(float)  truncate the fractional portion
+; I = TRIM(F)
+; returns a new float from F with the fractional portion removed
 trim
  cmp #"$"
  beq trimstr
@@ -4892,7 +4877,7 @@ resvec
  txs         ;clear the stack
  cld         ;ensure decimal mode is turned off
  stx SCROLX  ;reset video chip and show mc text mode for visual effect
- jsr IOINIT  ;init CIA i/o devices
+ jsr IOINIT  ;init CIA I/O devices
  jsr RAMTAS  ;init RAM, tape buffer & screen
  jsr RESTOR  ;restore default I/O vectors
  jsr CINT    ;init screen editor and VIC-II chip
@@ -4997,6 +4982,17 @@ fkey
  jsr mdbirqon
  ldx #$ff
  jmp $eae9      ;continue regular key decode func
+;
+
+;*************************
+;MDBASIC NM-IRQ Handler
+;*************************
+;nmirq
+; pha
+; lda #%00000010
+; ora R6510
+; sta R6510
+; jmp $fe48
 ;
 ;*************************
 ;MDBASIC IRQ Handler
@@ -5163,7 +5159,7 @@ fbadd
  rts
 ;
 ;*******************
-;get parameters for DUMP LIST and DELETE
+;get parameters for DUMPLIST and DELETE
 opget
  jsr CHRGET
 opget2
@@ -5179,9 +5175,22 @@ linnul
  ora LINNUM+1      ;then default to 65535
  bne opgot         ;to indicate last line
  lda #$ff
+ tay
+ bne setcurln      ;always branches
+getcurln
+ lda CURLIN
+ ldy CURLIN+1
+setcurln
  sta LINNUM
- sta LINNUM+1
+ sty LINNUM+1
 opgot rts
+;*******************
+getlin
+ jsr LINGET   ;get increment param as binary int in LINNUM
+ lda LINNUM
+ ldy LINNUM+1
+ ora LINNUM+1
+ rts
 ;*******************
 getchr ldy #0
  inc TXTPTR
@@ -5433,7 +5442,7 @@ neg30 .byte $85,$f0,$00,$00,$00 ;FAC value of -30
 
 autonum    .word 10     ;last auto line numbering increment
 autoflag   .byte 0      ;auto line numbering flag: 0=off, 1=on
-errhdl     .byte 0      ;error handler: 0=standard, 1=custom, 255=ignore all
+errhdl     .byte 0      ;error handler: 0=standard, 1=custom, $82=ignore all
 
 stopflg    .byte 0      ;0 = STOP enabled, otherwise disabled
 
@@ -5792,26 +5801,25 @@ newvec
  jsr initmdb    ;initialize MDBASIC
  lda #$80       ;all keys to repeat
  sta RPTFLAG
- lda #<immed
- sta IMAIN
- lda #>immed
- sta IMAIN+1
- lda #<toknew
- sta ICRNCH
- lda #>toknew
- sta ICRNCH+1
- lda #<newfun
- sta IEVAL
- lda #>newfun
- sta IEVAL+1
- lda #<list
- sta IQPLOP
- lda #>list
- sta IQPLOP+1
+;
+ ldx #9
+newvctr
+ lda newvecs,x
+ sta IMAIN,x
+ dex
+ bpl newvctr
+;
+; ldx #3
+;newvctr2
+; lda newvecs2,x
+; sta CBINV,x
+; dex
+; bpl newvctr2
  lda #<brkirq
  sta CBINV
  lda #>brkirq
  sta CBINV+1
+
  lda #<keychk
  sta KEYLOG
  lda #>keychk
@@ -5824,12 +5832,21 @@ newvec
  sta ISAVE
  lda #>newsave
  sta ISAVE+1
- lda #$ff   ;MDBASIC takes 8k of the BASIC RAM area
- sta $37    ;the highest address is now $7FFF (32767)
- lda #$7f   ;highest address used by BASIC, originally $9FFF (40959)
- sta $38
- rts
+;set top of memory ptr via Kernal API
+ ldy #$7f   ;highest address used by BASIC (originally $9fff)
+ ldx #$ff   ;MDBASIC takes 8k of the BASIC RAM area
+ sty $38
+ stx $37
+;determine top of RAM as $8000 (originally $a000)
+ inx
+ iny
+;set top of RAM via Kernal API
+ clc        ;flag to set the mem ptr
+ jmp MEMTOP
 ;
+newvecs .word immed,toknew,list,execut,newfun
+;newvecs2 .word brkirq,nmirq
+
 ;**************************
 linedraw
 ;calc x2-x1
@@ -6010,43 +6027,30 @@ linedon rts
 ;
 ;**************************
 setdot
- jsr ydiv8
- lda R6510
- pha
- and #%11111101 ;switch out Kernal ROM for RAM at $e000-$ffff
- sei            ;disable IRQ since kernal ROM is not available
- sta R6510
+ jsr readxy
  lda lastplott  ;plot type 00=off, 01=on, 10=flip, 11=none
  beq dotoff
  lsr
  beq doton
- bcc flipit
-;no dot plot (locate pencil)
- pla
- sta R6510
- cli
- rts
-flipit
+ bcs linedon    ;no dot plot (locate pencil)
+;toggle dot
  lda ptab3,x
  eor #$ff
- and ($c3),y
+ and FOUR6      ;byte read from bitmap under Kernal
  ora ptab2,x
- eor ($c3),y
- jmp colorb
+ eor FOUR6
+ bcc colorb
 dotoff
  lda ptab2,x
  eor #$ff
- and ($c3),y
+ and FOUR6
  jmp colorb
 doton
- lda ($c3),y
+ lda FOUR6
  and ptab3,x
  ora ptab2,x
 ;write byte with bit pattern for the one bit in hires or 2 bits in mc mode
 colorb sta ($c3),y
- pla
- sta R6510      ;restore Kernal HIROM ($e000-$ffff)
- cli
 ;apply color using video matrix and color RAM
  lda $fd        ;y coordinate
  lsr
@@ -6077,34 +6081,6 @@ colorb sta ($c3),y
  sta ($c3),y    ;has no effect on hires bitmap
  rts
 ;---
-ydiv8 lda $fd   ;y coordinate
- lsr
- lsr
- lsr
- tax
- lda $fb
- eor $fd
- and #%11111000
- eor $fd
- clc
- adc lbtab,x
- sta $c3
- lda hbtab,x
- adc $fc
- sta $c4
-;
- lda $fb
- and #%00000111
- tax
- lda SCROLX
- and #%00010000 ;check if multicolor mode on or off
- beq ydiv8x
- txa
- and #%11111110
- ora mapcolbits ;apply color selection bit pattern
- tax
-ydiv8x ldy #0
- rts
 ;
 ;**************************
 ;find index of ascii value in color code table
@@ -6456,19 +6432,53 @@ fillit
 epaint
  jmp memnorm    ;switch RAM back to Kernal and BASIC ROMs
 ;
-readb jsr ydiv8
+readxy
+ lda $fd   ;y coordinate
+ lsr
+ lsr
+ lsr
+ tax
+ lda $fb
+ eor $fd
+ and #%11111000
+ eor $fd
+ clc
+ adc lbtab,x
+ sta $c3
+ lda hbtab,x
+ adc $fc
+ sta $c4
+;
+ lda $fb
+ and #%00000111
+ tax
+ lda SCROLX
+ and #%00010000 ;check if multicolor mode on or off
+ beq ydiv8x
+ txa
+ and #%11111110
+ ora mapcolbits ;apply color selection bit pattern
+ tax
+;
+ydiv8x ldy #0
  lda R6510
+ pha
  and #%11111101 ;switch out Kernal ROM for RAM at $e000-$ffff
  sei            ;disable IRQ since kernal ROM is not available
  sta R6510
- lda ptab3,x
- eor #$ff
- and ($c3),y    ;bitmap in HIRAM
- tay
- lda R6510
- ora #%00000010 ;restore Kernal ROM, bit1: 1=Kernal ROM, 0=RAM
+ lda ($c3),y    ;bitmap in HIRAM
+ sta FOUR6      ;return value
+ pla
  sta R6510
  cli
+ rts
+;
+readb
+ jsr readxy
+ lda ptab3,x
+ eor #$ff
+ and FOUR6      ;byte read from bitmap under Kernal
+ tay
  txa
  and #%00000111
  tax
@@ -7561,9 +7571,9 @@ dumpbitmap2
  jsr CHROUT
 ;prepare mem pointer starting at $FE07
  lda #$07
- sta $fb
+ sta $c3
  lda #$fe
- sta $fc
+ sta $c4
  jsr screenoff   ;turn screen off for exclusive use of data bus (faster)
  lda #$28
  sta $fe
@@ -7587,24 +7597,14 @@ nxtbit lda $61
 ;print data
  lda #25
  sta $fd
+prep8
  lda #8
- sta $61  ;temp var
+ sta $61        ;temp var
 pekbyt
-;select HIRAM and disable IRQ
- lda R6510
- pha            ;save current mem bank setting
- and #%11111101 ;switch out Kernal for RAM at $e000-$ffff
- sei            ;disable irqs while Kernal is not available
- sta R6510      ;apply mem block selection
-;read byte from bitmap image in HIRAM
- lda ($fb),y
- tax            ;save in x
- pla
- sta R6510      ;switch out RAM for Kernal
- cli            ;enable irqs now that Kernal is available
- txa            ;get saved value
+ jsr ydiv8x     ;read byte under Kernal ROM
+ lda FOUR6      ;byte read
  and $61
- cmp #16        ;hi nybble to lo nybble for indexing 
+ cmp #16        ;hi nybble to lo nybble for indexing
  bcc ttatx      ;value is between 0 and 15, good index
  lsr            ;move hi nybble to lo nybble for indexing
  lsr
@@ -7617,28 +7617,28 @@ ttatx tax
  jsr CHROUT  ;print image 2x original size
  jsr STOP    ;stop key pressed?
  beq aldone
- lda $fb
+ lda $c3
  bne s1fbfc
- dec $fc
-s1fbfc dec $fb
+ dec $c4
+s1fbfc dec $c3
  dec $61     ;temp var
  bne pekbyt
- lda $fb
+ lda $c3
  sec
  sbc #56
- sta $fb
- lda $fc
+ sta $c3
+ lda $c4
  sbc #1
- sta $fc
+ sta $c4
  dec $fd
- bne pekbyt-5
- lda $fb
+ bne prep8
+ lda $c3
  clc
  adc #64
- sta $fb
- lda $fc
+ sta $c3
+ lda $c4
  adc #$1f
- sta $fc
+ sta $c4
  jsr printcr ;carriage return
  lda #10     ;line feed
  jsr CHROUT
@@ -7647,7 +7647,12 @@ s1fbfc dec $fb
 nbit jmp nxtbit
 posnum
  lda #8
- jsr addfb
+ clc
+ adc $c3
+ sta $c3
+ bcc noincc4
+ inc $c4
+noincc4
  dec $fe
  bne nbit
 aldone
@@ -8718,10 +8723,8 @@ search iny
  adc #$00
  sta $fe
  jmp check
-founit lda CURLIN
- sta LINNUM
- lda CURLIN+1
- sta LINNUM+1
+founit
+ jsr getcurln
  jsr lstrap
  jsr findlnr  ;search for line#
  lda #$91     ;crsr up
@@ -9120,7 +9123,8 @@ useinfbytes
  ldy #0         ;hibyte
  tax            ;register index
  lda infbytes-1,x ;register indexed holds lobyte value
-goodinf1 sta $64
+goodinf1
+ sta $64
  sty $65
  ldy #0         ;hibyte
  lda ($64),y    ;lobyte
@@ -9137,18 +9141,8 @@ getdot
  cmp #22
  bcs fstart
  jsr getpoint   ;put last plot coordinates in x = $fb,$fc and y = $fd
- jsr ydiv8
- lda R6510
- pha
- and #%11111100 ;switch out Kernal for RAM at $e000-$ffff
- sei            ;disable IRQ since kernal is unavailable
- sta R6510      ;apply mem block selection
- lda ($c3),y
- tay
- pla
- sta R6510
- cli
- tya
+ jsr readxy
+ lda FOUR6      ;byte read from bitmap under Kernal
  and ptab2,x    ;only desired bits, multicolor uses 2
  beq rtndot     ;pixel not set
  lda #1         ;pixel set
@@ -9257,6 +9251,8 @@ ffff lda nolin,y
  bpl ffff
  rts
 ;
+renumm
+ jsr runcc
 renumer
  jsr getchr
  jsr getchr
@@ -9408,10 +9404,10 @@ bufer ldy COUNT
 ;
 addinc lda $63
  clc
- adc FREETOP
+ adc $fd
  sta $63
  lda $62
- adc FREETOP+1
+ adc $fe
  sta $62
 necg jsr getchr
  bne necg
@@ -9437,6 +9433,6 @@ clrflg lda TXTPTR
  sty XSAV
  rts
 ;
-.repeat 2,0 ;filler to complete RAM page
+.repeat 53,0 ;filler to complete RAM page
 ;
 .end
