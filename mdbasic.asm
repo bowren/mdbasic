@@ -9407,6 +9407,6 @@ clrflg lda TXTPTR
  sty XSAV
  rts
 ;
-.repeat 53,0 ;filler to complete RAM page
+.repeat 51,0 ;filler to complete RAM page
 ;
 .end
